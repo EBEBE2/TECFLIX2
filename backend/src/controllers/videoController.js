@@ -1,7 +1,9 @@
 const fs = require('fs');
 const path = require('path');
+const jwt = require('jsonwebtoken');
 const { pool, isPostgresConnected, memoryStore } = require('../config/db');
 const storageService = require('../services/storageService');
+const { JWT_SECRET } = require('../middleware/authMiddleware');
 
 /**
  * Obtener catálogo de videos con filtros opcionales
@@ -138,7 +140,7 @@ async function uploadVideo(req, res) {
     const thumbnailFile = req.files && req.files.thumbnail ? req.files.thumbnail[0] : null;
 
     let finalVideoUrl = req.body.video_url;
-    let finalThumbnailUrl = req.body.thumbnail_url || 'https://images.unsplash.com/photo-1574375927938-d5a98e8ffe85?w=1280&h=720&fit=crop';
+    let finalThumbnailUrl = req.body.thumbnail_url || '/thumbnails/tecflix-default-cover.svg';
     let storageType = 'gcs';
     let gcsBucket = storageService.getBucketName();
     let gcsObjectKey = null;
@@ -274,6 +276,33 @@ async function watchVideo(req, res) {
     const now = new Date();
     const trialEndsAt = new Date(sub.trial_ends_at);
     const isTrialExpired = now > trialEndsAt;
+
+    // Verificar si ya fue visto previamente por este usuario (vista única para contador y regalías)
+    let alreadyViewedCheck = false;
+    if (isPostgresConnected) {
+      const vChk = await pool.query(
+        'SELECT id FROM user_video_views WHERE user_id = $1 AND video_id = $2 LIMIT 1',
+        [user.id, videoId]
+      );
+      alreadyViewedCheck = vChk.rowCount > 0;
+    } else {
+      alreadyViewedCheck = memoryStore.user_video_views.some(
+        (v) => v.user_id === user.id && v.video_id === videoId
+      );
+    }
+
+    if (alreadyViewedCheck) {
+      return res.json({
+        success: true,
+        allowed: true,
+        status: sub.status,
+        already_viewed: true,
+        videos_watched_count: sub.videos_watched_count,
+        max_free_videos: sub.max_free_videos || 2,
+        message: 'Reanudando reproducción de video ya visto.'
+      });
+    }
+
     const hasWatchedMaxFree = sub.videos_watched_count >= (sub.max_free_videos || 2);
 
     // REGLA CLAVE DE COBRO:
@@ -398,7 +427,108 @@ async function deleteVideo(req, res) {
   }
 }
 
+async function streamVideo(req, res) {
+  try {
+    const { id } = req.params;
+    const videoId = parseInt(id, 10);
+
+    let user = req.user;
+    if (!user) {
+      const authHeader = req.headers.authorization;
+      const rawToken = authHeader && authHeader.startsWith('Bearer ') ? authHeader.split(' ')[1] : req.query.token;
+      if (rawToken) {
+        try {
+          user = jwt.verify(rawToken, JWT_SECRET);
+        } catch (_) {}
+      }
+    }
+
+    if (!user) {
+      return res.status(401).json({ success: false, message: 'Autenticacion requerida.' });
+    }
+
+    // Comprobar regla de cobro en servidor
+    if (user.role !== 'creator') {
+      let sub = null;
+      if (isPostgresConnected) {
+        const subRes = await pool.query('SELECT * FROM subscriptions WHERE user_id = $1', [user.id]);
+        if (subRes.rowCount > 0) sub = subRes.rows[0];
+      } else {
+        sub = memoryStore.subscriptions.find(s => s.user_id === user.id);
+      }
+
+      if (sub && sub.status !== 'active') {
+        const now = new Date();
+        const trialExpired = now > new Date(sub.trial_ends_at);
+        let alreadyViewed = false;
+        if (isPostgresConnected) {
+          const vCheck = await pool.query('SELECT id FROM user_video_views WHERE user_id = $1 AND video_id = $2', [user.id, videoId]);
+          alreadyViewed = vCheck.rowCount > 0;
+        } else {
+          alreadyViewed = memoryStore.user_video_views.some(v => v.user_id === user.id && v.video_id === videoId);
+        }
+
+        if (trialExpired) {
+          return res.status(402).json({ success: false, requires_billing: true, reason: 'trial_expired', message: 'Periodo de prueba de 1 dia concluido.' });
+        }
+        if (!alreadyViewed && sub.videos_watched_count >= (sub.max_free_videos || 2)) {
+          return res.status(402).json({ success: false, requires_billing: true, reason: 'max_free_videos_reached', message: 'Limite de 2 videos alcanzado.' });
+        }
+      }
+    }
+
+    let video = null;
+    if (isPostgresConnected) {
+      const vRes = await pool.query('SELECT * FROM videos WHERE id = $1', [videoId]);
+      if (vRes.rowCount > 0) video = vRes.rows[0];
+    } else {
+      video = memoryStore.videos.find(v => v.id === videoId);
+    }
+
+    if (!video) return res.status(404).json({ success: false, message: 'Video no encontrado.' });
+
+    // Streaming HTTP Range para archivos locales
+    let localPath = null;
+    if (video.video_url && video.video_url.includes('/uploads/videos/')) {
+      const fName = path.basename(video.video_url);
+      const target = path.resolve(__dirname, '../../uploads/videos', fName);
+      if (fs.existsSync(target)) localPath = target;
+    }
+
+    if (localPath) {
+      const stat = fs.statSync(localPath);
+      const fileSize = stat.size;
+      const range = req.headers.range;
+      if (range) {
+        const parts = range.replace(/bytes=/, '').split('-');
+        const start = parseInt(parts[0], 10);
+        const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
+        const chunksize = end - start + 1;
+        const fileStream = fs.createReadStream(localPath, { start, end });
+        res.writeHead(206, {
+          'Content-Range': 'bytes ' + start + '-' + end + '/' + fileSize,
+          'Accept-Ranges': 'bytes',
+          'Content-Length': chunksize,
+          'Content-Type': 'video/mp4'
+        });
+        return fileStream.pipe(res);
+      } else {
+        res.writeHead(200, {
+          'Content-Length': fileSize,
+          'Content-Type': 'video/mp4',
+          'Accept-Ranges': 'bytes'
+        });
+        return fs.createReadStream(localPath).pipe(res);
+      }
+    }
+
+    return res.redirect(302, video.video_url);
+  } catch (err) {
+    return res.status(500).json({ success: false, message: 'Error en stream.', error: err.message });
+  }
+}
 module.exports = {
+  streamVideo,
   getVideos,
   getVideoById,
   uploadVideo,

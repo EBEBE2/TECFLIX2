@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const { pool, isPostgresConnected, memoryStore } = require('../config/db');
 
 /**
@@ -57,6 +58,9 @@ async function addPaymentMethod(req, res) {
     if (cleanNumber.startsWith('5') || cleanNumber.startsWith('2')) brand = 'Mastercard';
     else if (cleanNumber.startsWith('3')) brand = 'American Express';
 
+    // Generar token seguro (nunca se almacena número completo ni CVV)
+    const providerToken = 'tok_' + crypto.randomBytes(16).toString('hex');
+
     if (isPostgresConnected) {
       if (is_default) {
         await pool.query(`UPDATE payment_methods SET is_default = FALSE WHERE user_id = $1`, [userId]);
@@ -64,10 +68,10 @@ async function addPaymentMethod(req, res) {
 
       const result = await pool.query(
         `INSERT INTO payment_methods
-          (user_id, role_type, type, cardholder_name, card_brand, card_last4, exp_month, exp_year, is_default, billing_address)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-         RETURNING id, user_id, role_type, type, cardholder_name, card_brand, card_last4, exp_month, exp_year, is_default, billing_address, created_at`,
-        [userId, roleType, type.toLowerCase(), cardholder_name.trim(), brand, cardLast4, parseInt(exp_month, 10), parseInt(exp_year, 10), is_default, billing_address || '']
+          (user_id, role_type, type, cardholder_name, card_brand, card_last4, exp_month, exp_year, provider_token, is_default, billing_address)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         RETURNING id, user_id, role_type, type, cardholder_name, card_brand, card_last4, exp_month, exp_year, provider_token, is_default, billing_address, created_at`,
+        [userId, roleType, type.toLowerCase(), cardholder_name.trim(), brand, cardLast4, parseInt(exp_month, 10), parseInt(exp_year, 10), providerToken, is_default, billing_address || '']
       );
 
       return res.status(201).json({
@@ -87,11 +91,12 @@ async function addPaymentMethod(req, res) {
         user_id: userId,
         role_type: roleType,
         type: type.toLowerCase(),
-        cardholder_name: cardholder_name.trim(),
+        cardholder_name: cardholderName.trim(),
         card_brand: brand,
         card_last4: cardLast4,
-        exp_month: parseInt(exp_month, 10),
-        exp_year: parseInt(exp_year, 10),
+        provider_token: providerToken,
+        exp_month: parseInt(expMonth, 10),
+        exp_year: parseInt(expYear, 10),
         is_default: Boolean(is_default),
         billing_address: billing_address || '',
         created_at: new Date()

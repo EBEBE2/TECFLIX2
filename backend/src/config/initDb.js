@@ -3,11 +3,11 @@ const path = require('path');
 const { Client } = require('pg');
 require('dotenv').config();
 
-const dbHost = process.env.PGHOST || 'localhost';
-const dbPort = parseInt(process.env.PGPORT || '5432', 10);
-const dbUser = process.env.PGUSER || 'postgres';
-const dbPassword = process.env.PGPASSWORD || 'postgres';
-const dbName = process.env.PGDATABASE || 'tecflix_db';
+const dbHost = process.env.DB_HOST || process.env.PGHOST || 'localhost';
+const dbPort = parseInt(process.env.DB_PORT || process.env.PGPORT || '5432', 10);
+const dbUser = process.env.DB_USER || process.env.PGUSER || 'postgres';
+const dbPassword = process.env.DB_PASSWORD || process.env.PGPASSWORD || 'postgres';
+const dbName = process.env.DB_NAME || process.env.PGDATABASE || 'tecflix';
 
 async function initDatabase() {
   console.log(`[TECFLIX DB Init] Iniciando configuración de base de datos en ${dbHost}:${dbPort}...`);
@@ -63,7 +63,7 @@ async function initDatabase() {
     const seedPath = path.resolve(__dirname, '../../../database/seed.sql');
 
     if (fs.existsSync(schemaPath)) {
-      const schemaSql = fs.readFileSync(schemaPath, 'utf8');
+      const schemaSql = fs.readFileSync(schemaPath, 'utf8').replace(/^\uFEFF/, '');
       await targetClient.query(schemaSql);
       console.log('[TECFLIX DB Init] Esquema SQL (schema.sql) aplicado correctamente.');
     } else {
@@ -71,7 +71,7 @@ async function initDatabase() {
     }
 
     if (fs.existsSync(seedPath)) {
-      const seedSql = fs.readFileSync(seedPath, 'utf8');
+      const seedSql = fs.readFileSync(seedPath, 'utf8').replace(/^\uFEFF/, '');
       await targetClient.query(seedSql);
       console.log('[TECFLIX DB Init] Semillas iniciales (seed.sql) aplicadas correctamente.');
     } else {
