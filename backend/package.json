@@ -1,4 +1,4 @@
-{
+﻿{
   "name": "tecflix-backend",
   "version": "1.0.0",
   "description": "TECFLIX Streaming Platform API - Express, PostgreSQL, Google Cloud Storage",
@@ -11,7 +11,7 @@
   },
   "keywords": [
     "streaming",
-    "netflix-clone",
+    "streaming-platform",
     "tecflix",
     "google-cloud-storage",
     "postgresql",
@@ -35,3 +35,4 @@
     "nodemon": "^3.1.9"
   }
 }
+

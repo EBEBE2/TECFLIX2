@@ -24,6 +24,14 @@ app.use(morgan('dev'));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
+// Asegurar charset=utf-8 en respuestas JSON de la API
+app.use('/api', (req, res, next) => {
+  if (!req.path.startsWith('/videos/stream')) {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  }
+  next();
+});
+
 // Servir archivos estáticos subidos localmente (con soporte de streaming HTTP Range)
 app.use('/uploads', express.static(path.join(__dirname, '../uploads')));
 
